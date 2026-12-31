@@ -40,7 +40,7 @@ jobs:
         run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
 
       - name: Build image
-        run: docker build --build-arg APP_VERSION=$GITHUB_SHA -t $IMAGE:$GITHUB_SHA -t $IMAGE:latest .
+        run: docker build --provenance=false --sbom=false --label org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY --build-arg APP_VERSION=$GITHUB_SHA -t $IMAGE:$GITHUB_SHA -t $IMAGE:latest .
 
       - name: Smoke test the container
         run: |
