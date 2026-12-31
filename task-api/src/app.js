@@ -2,7 +2,7 @@ const express = require('express');
 const { createTaskStore } = require('./tasks');
 
 // Change this text during your live demo
-const MESSAGE = 'Welcome to my Task API - version 1';
+const MESSAGE = 'Welcome to my Task API - version 2';
 
 function createApp() {
   const app = express();
