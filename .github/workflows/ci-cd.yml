@@ -1,0 +1,94 @@
+name: CI/CD
+
+on:
+  push:
+    branches: [main, 'feature/**']
+  workflow_dispatch: # adds the "Run workflow" button
+
+permissions:
+  contents: read
+  packages: write
+
+jobs:
+  # 1. CI: install and test. If a test fails, everything stops here.
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - run: npm test
+
+  # 2. CI: build the Docker image (the artifact)
+  build:
+    needs: test
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Set image name (must be lowercase)
+        run: echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+
+      - name: Build image
+        run: docker build --build-arg APP_VERSION=$GITHUB_SHA -t $IMAGE:$GITHUB_SHA -t $IMAGE:latest .
+
+      - name: Smoke test the container
+        run: |
+          docker run -d --name api -p 3000:3000 $IMAGE:$GITHUB_SHA
+          curl --fail --retry 10 --retry-delay 2 --retry-all-errors http://localhost:3000/health
+
+      - name: Save image as a file
+        run: docker save $IMAGE:$GITHUB_SHA | gzip > task-api-image.tar.gz
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: task-api-image
+          path: task-api-image.tar.gz
+
+      - name: Log in to GitHub Container Registry
+        if: github.ref == 'refs/heads/main'
+        uses: docker/login-action@v4
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Push image
+        if: github.ref == 'refs/heads/main'
+        run: |
+          docker push $IMAGE:$GITHUB_SHA
+          docker push $IMAGE:latest
+
+  # 3. CD: deploy, only from main, only after test and build pass.
+  # Skipped until you add the RENDER_URL variable.
+  deploy:
+    needs: build
+    if: github.ref == 'refs/heads/main' && vars.RENDER_URL != ''
+    runs-on: ubuntu-latest
+    steps:
+      - name: Tell Render to deploy the new image
+        env:
+          HOOK: ${{ secrets.RENDER_DEPLOY_HOOK }}
+        run: |
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}:$GITHUB_SHA"
+          ENCODED=$(jq -rn --arg v "$IMAGE" '$v|@uri')
+          curl --fail --silent --show-error -X POST "$HOOK&imgURL=$ENCODED"
+
+      - name: Health check (wait until the NEW version is live)
+        env:
+          URL: ${{ vars.RENDER_URL }}
+        run: |
+          for i in $(seq 1 40); do
+            BODY=$(curl --silent --max-time 60 "${URL%/}/health" || true)
+            echo "Try $i: $BODY"
+            if echo "$BODY" | grep -q "\"version\":\"$GITHUB_SHA\""; then
+              echo "Deployment successful!"
+              exit 0
+            fi
+            sleep 15
+          done
+          echo "New version did not become live in time."
+          exit 1
